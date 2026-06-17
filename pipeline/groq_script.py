@@ -100,6 +100,7 @@ Return ONLY valid JSON with this shape:
   "youtube_title": "short catchy title, under 90 chars, no hashtags",
   "youtube_description": "2-3 sentences plus optional #Shorts at end",
   {narration_rule},
+  "tags": ["tag1", "tag2", "tag3"],
   "image_prompts": [
     "visual description for image 1: setting, subject, action. No style words. No text in image.",
     "visual description for image 2...",

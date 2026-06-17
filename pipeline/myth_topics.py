@@ -279,6 +279,31 @@ def theme_for_today_ist() -> str:
 
 def pick_myth_topic(channel_id: str) -> tuple[str, str]:
     """Return (topic_hint, theme_key) for Groq. Does not persist yet."""
+    stories_path = REPO_ROOT / "data" / "stories.json"
+    if stories_path.is_file():
+        try:
+            stories = json.loads(stories_path.read_text(encoding="utf-8"))
+            if isinstance(stories, list) and len(stories) > 0:
+                state = _load_state()
+                ch = state.setdefault(channel_id, {})
+                used_list = ch.setdefault("stories_json_used", [])
+                
+                available = []
+                for s in stories:
+                    story_str = f"Story of {s['name']} from {s['source']}"
+                    if story_str not in used_list:
+                        available.append((story_str, s['source']))
+                
+                if not available:
+                    ch["stories_json_used"] = []
+                    available = [(f"Story of {s['name']} from {s['source']}", s['source']) for s in stories]
+                
+                chosen_story_str, source = random.choice(available)
+                return chosen_story_str, f"stories_json:{source}"
+        except Exception as e:
+            print(f"Warning: Failed to load data/stories.json ({e}). Falling back to theme rotation.")
+
+    # Fallback to original theme rotation
     theme = theme_for_today_ist()
     pool = MYTH_POOLS.get(theme, [])
     if not pool:
@@ -302,6 +327,15 @@ def pick_myth_topic(channel_id: str) -> tuple[str, str]:
 def commit_myth_topic(channel_id: str, theme: str, topic: str) -> None:
     """Call after a full successful run so this topic is not chosen again until pool resets."""
     state = _load_state()
+    
+    if theme.startswith("stories_json:"):
+        ch = state.setdefault(channel_id, {})
+        used = ch.setdefault("stories_json_used", [])
+        if topic not in used:
+            used.append(topic)
+        _save_state(state)
+        return
+
     ch = state.setdefault(channel_id, {"used": {}})
     used = ch["used"].setdefault(theme, [])
     if topic not in used:

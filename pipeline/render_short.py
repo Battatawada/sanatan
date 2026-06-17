@@ -21,6 +21,24 @@ FADE_DUR = 0.5
 ZOOM_AMOUNT = 0.08
 
 
+def wrap_text(text: str, max_chars: int = 15) -> str:
+    words = text.split()
+    lines = []
+    current_line = []
+    current_len = 0
+    for word in words:
+        if current_len + len(word) + 1 > max_chars:
+            lines.append(" ".join(current_line))
+            current_line = [word]
+            current_len = len(word)
+        else:
+            current_line.append(word)
+            current_len += len(word) + 1
+    if current_line:
+        lines.append(" ".join(current_line))
+    return "\n".join(lines)
+
+
 def render_vertical_short(
     image_paths: list[Path],
     total_duration: float,
@@ -32,6 +50,7 @@ def render_vertical_short(
     height: int = 1920,
     font_file: str = DEFAULT_FONT_FILE,
     font_name: str = DEFAULT_FONT_NAME,
+    title: str | None = None,
 ) -> None:
     if not image_paths:
         raise ValueError("No images")
@@ -117,18 +136,64 @@ def render_vertical_short(
         f"MarginV=15,MarginL=20,MarginR=20"
     )
 
+    # ── 3b. Generate Thumbnail Clip if Title Provided ────────────────
+    if title:
+        # Scale first image for thumbnail background
+        thumb_scaled = tmp / "thumb_scaled.png"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+                "-i", str(image_paths[0]),
+                "-vf", (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"),
+                "-update", "1", "-frames:v", "1",
+                str(thumb_scaled),
+            ],
+            check=True,
+        )
+
+        # Write wrapped title to text file inside tmp
+        text_file_path = tmp / "tmp_thumb_text.txt"
+        wrapped_title = wrap_text(title, max_chars=12)
+        text_file_path.write_text(wrapped_title, encoding="utf-8")
+
+        # Create thumbnail clip (0.1s duration)
+        thumb_font_file = f"_fonts/{font_file}" if font_path.is_file() else "Arial"
+        vf_thumb = (
+            f"drawtext=fontfile='{thumb_font_file}':textfile='tmp_thumb_text.txt':"
+            f"fontsize=72:fontcolor=yellow:borderw=5:bordercolor=black:"
+            f"box=1:boxcolor=black@0.6:boxborderw=30:"
+            f"x=(w-text_w)/2:y=(h-text_h)/2-100,"
+            f"trim=duration=0.1,fps={FPS},format=yuv420p"
+        )
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+                "-loop", "1", "-i", "thumb_scaled.png",
+                "-vf", vf_thumb,
+                "-t", "0.1",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "15",
+                "clip_thumb.mp4",
+            ],
+            check=True,
+            cwd=str(tmp),
+        )
+
     # ── 4. Build xfade chain + subtitles ─────────────────────────────
     inputs: list[str] = []
     for i in range(n):
         inputs += ["-i", f"clip_{i + 1:02d}.mp4"]
     inputs += ["-i", str(audio_path.resolve())]
+    if title:
+        inputs += ["-i", "clip_thumb.mp4"]
 
     filter_parts: list[str] = []
+    subtitles_out = "[main_video]" if title else "[final]"
 
     if n == 1:
         filter_parts.append(
             f"[0:v]subtitles=captions.srt{fontsdir_arg}:"
-            f"force_style='{force_style}'[final]"
+            f"force_style='{force_style}'{subtitles_out}"
         )
     else:
         prev = "[0:v]"
@@ -143,7 +208,13 @@ def render_vertical_short(
             prev = out
         filter_parts.append(
             f"{prev}subtitles=captions.srt{fontsdir_arg}:"
-            f"force_style='{force_style}'[final]"
+            f"force_style='{force_style}'{subtitles_out}"
+        )
+
+    if title:
+        # Concatenate main video and 0.1s thumbnail clip
+        filter_parts.append(
+            f"[main_video][{n+1}:v]concat=n=2:v=1:a=0[final]"
         )
 
     fc = ";\n".join(filter_parts)
@@ -156,7 +227,10 @@ def render_vertical_short(
         "-c:v", "libx264", "-preset", "fast", "-crf", "23",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k",
-        "-shortest",
+    ]
+    if not title:
+        cmd.append("-shortest")
+    cmd += [
         "-movflags", "+faststart",
         str(out_video.resolve()),
     ]

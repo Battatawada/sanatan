@@ -2,8 +2,9 @@ name: Daily Hindi Myth Short
 
 on:
   schedule:
-    # 14:30 IST (afternoon, avoids Potter overlap)
-    - cron: "0 9 * * *"
+    - cron: "30 1 * * *"
+    - cron: "30 6 * * *"
+    - cron: "30 13 * * *"
   workflow_dispatch:
     inputs:
       topic:
@@ -14,6 +15,7 @@ on:
 env:
   GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
   DEAPI_TOKEN: ${{ secrets.DEAPI_TOKEN }}
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
   YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
   YT_CLIENT_SECRET_VALUE: ${{ secrets.YT_CLIENT_SECRET_VALUE }}
   YT_REFRESH_TOKEN_MYTH: ${{ secrets.YT_REFRESH_TOKEN_MYTH }}

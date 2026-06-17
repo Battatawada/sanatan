@@ -67,6 +67,7 @@ def _render_and_upload(
     upload: bool,
     privacy: str,
     yt_token_env: str = "YT_REFRESH_TOKEN",
+    tags: list[str] | None = None,
 ) -> Path:
     """Render one video (audio + SRT + MP4) for a single variant. Optionally upload."""
     print(f"\n━━━ Variant: {variant_label} ━━━")
@@ -89,6 +90,7 @@ def _render_and_upload(
     render_vertical_short(
         image_paths, total_dur, audio_path, srt_path, video_path,
         font_file=font_file, font_name=font_name,
+        title=title,
     )
     print(f"   → {video_path}")
 
@@ -99,6 +101,7 @@ def _render_and_upload(
             video_path, title, description,
             privacy_status=privacy,
             refresh_token_env=yt_token_env,
+            tags=tags,
         )
         print(f"   Uploaded! https://www.youtube.com/shorts/{vid}")
     else:
@@ -197,6 +200,18 @@ def main() -> None:
         if i < len(image_prompts) - 1:
             time.sleep(cooldown)
 
+    # Merge SEO tags
+    raw_tags = pack.get("tags") or []
+    if not isinstance(raw_tags, list):
+        raw_tags = [raw_tags] if isinstance(raw_tags, str) else []
+    
+    preset_tags = preset.get("default_tags") or []
+    merged_tags = list(preset_tags)
+    for tag in raw_tags:
+        tag_str = str(tag).strip()
+        if tag_str and tag_str not in merged_tags:
+            merged_tags.append(tag_str)
+
     # ── 4-6. Render (per variant) ────────────────────────────────────
     if variants:
         for v in variants:
@@ -215,6 +230,7 @@ def main() -> None:
                 upload=args.upload,
                 privacy=args.privacy,
                 yt_token_env=v.get("yt_token_env", "YT_REFRESH_TOKEN"),
+                tags=merged_tags,
             )
     else:
         primary_video_path = _render_and_upload(
@@ -231,6 +247,7 @@ def main() -> None:
             upload=args.upload,
             privacy=args.privacy,
             yt_token_env=preset.get("yt_token_env") or "YT_REFRESH_TOKEN",
+            tags=merged_tags,
         )
 
     # ── 7. History ───────────────────────────────────────────────────

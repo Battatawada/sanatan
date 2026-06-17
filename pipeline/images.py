@@ -1,6 +1,7 @@
 """Image generation from scene prompts (DeAPI → HuggingFace → Pollinations)."""
 from __future__ import annotations
 
+import json
 import os
 import random
 import time
@@ -12,10 +13,19 @@ import httpx
 DEAPI_SUBMIT_URL = "https://api.deapi.ai/api/v1/client/txt2img"
 DEAPI_POLL_URL = "https://api.deapi.ai/api/v1/client/request-status"
 
-STYLE_SUFFIX = (
-    ", cinematic digital illustration, detailed scene art, strong composition, "
-    "professional youtube visual quality, no text, no captions, no watermark, no logos"
-)
+STYLE_SUFFIX = """,
+ancient India,
+epic Hindu mythology,
+divine atmosphere,
+temple architecture,
+cinematic lighting,
+traditional clothing,
+devotional art,
+high detail,
+vertical composition,
+no text,
+no watermark
+"""
 
 DEFAULT_NEGATIVE = (
     "blurry, low quality, watermark, logo, text, title, signature, ugly, grainy, "
@@ -42,6 +52,66 @@ def model_candidates() -> list[str]:
 
 def _api_token(token: str | None = None) -> str:
     return (token or os.environ.get("HF_TOKEN") or os.environ.get("DEAPI_TOKEN") or "").strip()
+
+
+def _get_keys(env_var_name: str) -> list[str]:
+    raw = os.environ.get(env_var_name, "").strip()
+    if not raw:
+        return []
+    return [k.strip() for k in raw.split(",") if k.strip()]
+
+
+# Module-level cache for run-wide key rotation
+_CHOSEN_CONFIG: tuple[str, str | None] | None = None
+_ROTATION_INCREMENTED = False
+ROTATION_STATE_PATH = Path(__file__).resolve().parent.parent / "output" / "history" / "image_key_rotation.json"
+
+
+def _get_run_primary_config() -> tuple[str, str | None]:
+    global _CHOSEN_CONFIG, _ROTATION_INCREMENTED
+    if _CHOSEN_CONFIG is not None:
+        return _CHOSEN_CONFIG
+
+    deapi_keys = _get_keys("DEAPI_TOKEN")
+    hf_keys = _get_keys("HF_TOKEN")
+
+    primary_configs: list[tuple[str, str | None]] = []
+    for k in deapi_keys:
+        primary_configs.append(("deapi", k))
+    for k in hf_keys:
+        primary_configs.append(("huggingface", k))
+
+    if not primary_configs:
+        _CHOSEN_CONFIG = ("pollinations", None)
+        return _CHOSEN_CONFIG
+
+    # Load rotation index
+    index = 0
+    if ROTATION_STATE_PATH.is_file():
+        try:
+            data = json.loads(ROTATION_STATE_PATH.read_text(encoding="utf-8"))
+            index = int(data.get("rotation_index", 0))
+        except Exception:
+            index = 0
+
+    # Choose config based on index
+    chosen_idx = index % len(primary_configs)
+    _CHOSEN_CONFIG = primary_configs[chosen_idx]
+    print(f"🔄 Run-wide Image Generation Key Selected: {_CHOSEN_CONFIG[0]} (Key index: {chosen_idx})")
+
+    # Increment index and save immediately so the next run (process) will use the next key
+    if not _ROTATION_INCREMENTED:
+        try:
+            ROTATION_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            ROTATION_STATE_PATH.write_text(
+                json.dumps({"rotation_index": index + 1}),
+                encoding="utf-8"
+            )
+            _ROTATION_INCREMENTED = True
+        except Exception as e:
+            print(f"Warning: Failed to save rotation index state: {e}")
+
+    return _CHOSEN_CONFIG
 
 
 def _backend_order(*, allow_pollinations: bool = True) -> list[str]:
@@ -223,46 +293,80 @@ def save_scene_image(
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    api_key = _api_token(token)
     model_list = models or model_candidates()
-    backends = _backend_order(allow_pollinations=allow_pollinations)
-    if not backends:
-        return "fail", "No image backend configured (set HF_TOKEN, DEAPI_TOKEN, or enable Pollinations)"
+    
+    # Get all configured keys
+    if token:
+        deapi_keys = [token]
+        hf_keys = [token]
+    else:
+        deapi_keys = _get_keys("DEAPI_TOKEN")
+        hf_keys = _get_keys("HF_TOKEN")
+
+    # Build primary configs
+    primary_configs = []
+    for k in deapi_keys:
+        primary_configs.append(("deapi", k))
+    for k in hf_keys:
+        primary_configs.append(("huggingface", k))
+
+    # Retrieve this run's primary config from the rotation cache
+    primary_backend, primary_key = _get_run_primary_config()
+
+    # Construct try_list: primary config first, then fallback to other primary configs
+    try_list = []
+    if primary_backend != "pollinations":
+        try_list.append((primary_backend, primary_key))
+
+    for backend, key in primary_configs:
+        if (backend, key) != (primary_backend, primary_key):
+            try_list.append((backend, key))
+
+    # Finally add pollinations as fallback
+    if allow_pollinations and os.environ.get("HF_NO_POLLINATIONS", "").lower() not in ("1", "true", "yes"):
+        try_list.append(("pollinations", None))
+
+    if not try_list:
+        return "fail", "No image backend keys configured and pollinations disabled"
 
     errors: list[str] = []
-    for backend in backends:
+    for backend, key in try_list:
         try:
             if backend == "deapi":
-                if not api_key:
-                    raise RuntimeError("DEAPI_TOKEN not set")
+                if not key:
+                    continue
+                # Find key index for logging
+                kid = deapi_keys.index(key) if key in deapi_keys else 0
                 model = os.environ.get("DEAPI_MODEL", "Flux_2_Klein_4B_BF16")
                 img_bytes = _deapi_generate(
-                    prompt, api_key=api_key, width=width, height=height, model=model
+                    prompt, api_key=key, width=width, height=height, model=model
                 )
                 out_path.write_bytes(img_bytes)
-                return "ok", "deapi"
+                return "ok", f"deapi (key {kid + 1}/{len(deapi_keys)})"
 
-            if backend == "huggingface":
-                if not api_key:
-                    raise RuntimeError("HF_TOKEN not set")
+            elif backend == "huggingface":
+                if not key:
+                    continue
+                # Find key index for logging
+                kid = hf_keys.index(key) if key in hf_keys else 0
                 img_bytes = _hf_generate(
                     prompt,
-                    api_key=api_key,
+                    api_key=key,
                     width=width,
                     height=height,
                     negative=negative,
                     models=model_list,
                 )
                 out_path.write_bytes(img_bytes)
-                return "ok", "huggingface"
+                return "ok", f"huggingface (key {kid + 1}/{len(hf_keys)})"
 
-            if backend == "pollinations":
+            elif backend == "pollinations":
                 img_bytes = _pollinations_generate(prompt, width=width, height=height)
                 out_path.write_bytes(img_bytes)
                 return "ok", "pollinations"
 
         except Exception as e:
-            errors.append(f"{backend}: {e}")
-            print(f"      {backend} failed — trying next backend… ({e})")
+            errors.append(f"{backend} failed: {e}")
+            print(f"      {backend} failed — trying next key/backend… ({e})")
 
     return "fail", "; ".join(errors) if errors else "All image backends failed"

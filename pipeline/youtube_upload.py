@@ -97,6 +97,7 @@ def upload_short(
     privacy_status: str = "private",
     category_id: str = "24",
     refresh_token_env: str = "YT_REFRESH_TOKEN",
+    tags: list[str] | None = None,
 ) -> str:
     """Upload and return YouTube video ID.
 
@@ -117,6 +118,8 @@ def upload_short(
             "selfDeclaredMadeForKids": False,
         },
     }
+    if tags:
+        body["snippet"]["tags"] = [t[:100] for t in tags if t.strip()][:50]
     media = MediaFileUpload(str(video_path), chunksize=-1, resumable=True, mimetype="video/mp4")
     req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
     response = None
